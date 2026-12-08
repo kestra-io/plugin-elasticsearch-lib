@@ -29,6 +29,7 @@ import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.notNullValue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
@@ -124,13 +125,13 @@ class ProxyRegressionTest {
             .password(Property.ofValue(PROXY_PASSWORD))
             .build()).build();
 
-        try (ElasticsearchClient client = connection.highLevelClient(runContextFactory.of())) {
+        try (var client = connection.highLevelClient(runContextFactory.of())) {
             assertThat(client.index(indexRequest()).id(), is("doc-1"));
         }
 
         assertThat(PROXY_AUTHORIZATIONS, hasItem(EXPECTED_PROXY_AUTH));
         assertThat(BODIES.size(), is(1));
-        assertThat(BODIES.get(0), containsString("\"name\":\"john\""));
+        assertThat(BODIES.getFirst(), containsString("\"name\":\"john\""));
     }
 
     @Test
@@ -144,7 +145,7 @@ class ProxyRegressionTest {
             )
             .build();
 
-        try (ElasticsearchClient client = connection.highLevelClient(runContextFactory.of())) {
+        try (var client = connection.highLevelClient(runContextFactory.of())) {
             assertThrows(Exception.class, () -> client.index(indexRequest()));
         }
 
@@ -186,10 +187,15 @@ class ProxyRegressionTest {
     void shouldNotContactProxyWhenAddressIsEmpty() throws Exception {
         var connection = connection(ProxyConfiguration.builder().build()).build();
 
-        try (ElasticsearchClient client = connection.highLevelClient(runContextFactory.of())) {
+        try (var client = connection.highLevelClient(runContextFactory.of())) {
             // goes straight to the unresolvable host: a connection error, not a proxy 407
             var exception = assertThrows(Exception.class, () -> client.index(indexRequest()));
-            assertThat(String.valueOf(exception.getMessage()), not(containsString("407")));
+            // only a direct attempt fails DNS resolution; through the proxy the call would have got a 407 or 200
+            var cause = (Throwable) exception;
+            while (cause != null && !(cause instanceof java.net.UnknownHostException)) {
+                cause = cause.getCause();
+            }
+            assertThat("expected an UnknownHostException in the cause chain of " + exception, cause, notNullValue());
         }
 
         assertThat(PROXY_AUTHORIZATIONS.isEmpty(), is(true));
