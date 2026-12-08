@@ -4,6 +4,7 @@ import java.lang.reflect.Field;
 
 import org.junit.jupiter.api.Test;
 
+import io.kestra.core.http.client.configurations.ProxyConfiguration;
 import io.kestra.core.models.annotations.PluginProperty;
 
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -33,6 +34,11 @@ class SecretMaskingTest {
     @Test
     void basicAuthPasswordMustBeMasked() {
         assertSecret(ElasticsearchConnection.BasicAuth.class, "password");
+    }
+
+    @Test
+    void proxyPasswordMustBeMasked() {
+        assertSecret(ProxyConfiguration.class, "password");
     }
 
     private static void assertSecret(Class<?> type, String fieldName) {

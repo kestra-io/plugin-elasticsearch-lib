@@ -1,6 +1,7 @@
 package io.kestra.plugin.elasticsearch.shared;
 
 import java.io.IOException;
+import java.net.Proxy;
 import java.net.URI;
 import java.security.KeyManagementException;
 import java.security.KeyStoreException;
@@ -21,6 +22,7 @@ import org.apache.hc.core5.ssl.SSLContexts;
 import org.apache.hc.core5.util.Timeout;
 
 import io.kestra.core.exceptions.IllegalVariableEvaluationException;
+import io.kestra.core.http.client.configurations.ProxyConfiguration;
 import io.kestra.core.models.annotations.PluginProperty;
 import io.kestra.core.models.property.Property;
 import io.kestra.core.runners.RunContext;
@@ -76,6 +78,24 @@ public class ElasticsearchConnection {
     )
     @PluginProperty(group = "advanced", secret = true)
     private Property<List<String>> headers;
+
+    @Schema(
+        title = "HTTP proxy",
+        description = "Optional HTTP proxy through which every Elasticsearch request is sent. " +
+            "The proxy is used only when `address` is set, and `type` must then be `HTTP` (it defaults to `DIRECT`; `SOCKS` is not supported). " +
+            "`port` is required. When `username` and `password` are set they answer the proxy's `407` challenge only; " +
+            "the cluster `basicAuth` credentials are never sent to the proxy. " +
+            "Use `https://` hosts to tunnel through the proxy with `CONNECT`, since an `http://` host exposes the `Authorization` header to the proxy.",
+        example = """
+            type: HTTP
+            address: proxy.example.com
+            port: 3128
+            username: proxy-user
+            password: "{{ secret('PROXY_PASSWORD') }}"
+            """
+    )
+    @PluginProperty(group = "connection")
+    private ProxyConfiguration proxy;
 
     @Schema(
         title = "Request path prefix",
@@ -146,9 +166,14 @@ public class ElasticsearchConnection {
     }
 
     public Rest5Client client(RunContext runContext) throws IllegalVariableEvaluationException {
-        var builder = Rest5Client.builder(this.httpHosts(runContext));
+        var httpHosts = this.httpHosts(runContext);
+        var builder = Rest5Client.builder(httpHosts);
         var defaultHeaders = this.headers != null ? this.defaultHeaders(runContext) : null;
-        var credentialsProvider = this.credentialsProvider(runContext, defaultHeaders);
+        var proxyHost = this.proxyHost(runContext);
+        if (proxyHost != null) {
+            builder.setProxy(proxyHost);
+        }
+        var credentialsProvider = this.credentialsProvider(runContext, defaultHeaders, httpHosts, proxyHost);
 
         builder.setHttpClientConfigCallback(httpClientBuilder ->
         {
@@ -211,22 +236,71 @@ public class ElasticsearchConnection {
         return builder.build();
     }
 
-    private BasicCredentialsProvider credentialsProvider(RunContext runContext, Header[] defaultHeaders) throws IllegalVariableEvaluationException {
-        if (this.basicAuth == null) {
-            return null;
-        }
-        if (this.hasAuthorizationHeader(defaultHeaders)) {
+    /**
+     * @return the proxy to use, or {@code null} when no proxy is configured (absent or empty {@code address}).
+     */
+    private HttpHost proxyHost(RunContext runContext) throws IllegalVariableEvaluationException {
+        if (this.proxy == null) {
             return null;
         }
 
-        var username = runContext.render(this.basicAuth.username).as(String.class).orElseThrow();
-        var password = runContext.render(this.basicAuth.password).as(String.class).orElseThrow();
-        var credentialProvider = new BasicCredentialsProvider();
-        credentialProvider.setCredentials(
-            new AuthScope(null, null, -1, null, null),
-            new UsernamePasswordCredentials(username, password.toCharArray())
-        );
-        return credentialProvider;
+        var address = runContext.render(this.proxy.getAddress()).as(String.class).orElse("");
+        if (address.isEmpty()) {
+            return null;
+        }
+
+        // core's ProxyConfiguration#type defaults to DIRECT, and the HC5 async client only supports HTTP proxies
+        var type = runContext.render(this.proxy.getType()).as(Proxy.Type.class).orElse(Proxy.Type.DIRECT);
+        if (type != Proxy.Type.HTTP) {
+            throw new IllegalArgumentException("`proxy.type` must be HTTP when `proxy.address` is set");
+        }
+
+        var port = runContext.render(this.proxy.getPort()).as(Integer.class).orElse(null);
+        if (port == null) {
+            throw new IllegalArgumentException("`proxy.port` is required when `proxy.address` is set");
+        }
+        if (port < 1 || port > 65535) {
+            throw new IllegalArgumentException("`proxy.port` must be between 1 and 65535");
+        }
+
+        return new HttpHost("http", address, port);
+    }
+
+    private BasicCredentialsProvider credentialsProvider(RunContext runContext, Header[] defaultHeaders, HttpHost[] httpHosts, HttpHost proxyHost) throws IllegalVariableEvaluationException {
+        var credentialsProvider = new BasicCredentialsProvider();
+        var hasCredentials = false;
+
+        if (proxyHost != null) {
+            var username = runContext.render(this.proxy.getUsername()).as(String.class).orElse(null);
+            var password = runContext.render(this.proxy.getPassword()).as(String.class).orElse(null);
+            if ((username == null) != (password == null)) {
+                throw new IllegalArgumentException("`proxy.username` and `proxy.password` must be set together");
+            }
+            if (username != null) {
+                credentialsProvider.setCredentials(
+                    new AuthScope(proxyHost),
+                    new UsernamePasswordCredentials(username, password.toCharArray())
+                );
+                hasCredentials = true;
+            }
+        }
+
+        if (this.basicAuth != null && !this.hasAuthorizationHeader(defaultHeaders)) {
+            var username = runContext.render(this.basicAuth.username).as(String.class).orElseThrow();
+            var password = runContext.render(this.basicAuth.password).as(String.class).orElseThrow();
+            var credentials = new UsernamePasswordCredentials(username, password.toCharArray());
+            if (proxyHost == null) {
+                credentialsProvider.setCredentials(new AuthScope(null, null, -1, null, null), credentials);
+            } else {
+                // never a wildcard behind a proxy: it would also answer the proxy's 407 with the cluster credentials
+                for (var httpHost : httpHosts) {
+                    credentialsProvider.setCredentials(new AuthScope(httpHost), credentials);
+                }
+            }
+            hasCredentials = true;
+        }
+
+        return hasCredentials ? credentialsProvider : null;
     }
 
     private boolean hasAuthorizationHeader(Header[] defaultHeaders) {
