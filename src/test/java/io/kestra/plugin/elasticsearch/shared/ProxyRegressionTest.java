@@ -183,10 +183,15 @@ class ProxyRegressionTest {
     }
 
     @Test
-    void shouldIgnoreProxyWithoutAddress() throws Exception {
+    void shouldNotContactProxyWhenAddressIsEmpty() throws Exception {
         var connection = connection(ProxyConfiguration.builder().build()).build();
 
-        connection.client(runContextFactory.of()).close();
+        try (ElasticsearchClient client = connection.highLevelClient(runContextFactory.of())) {
+            // goes straight to the unresolvable host: a connection error, not a proxy 407
+            var exception = assertThrows(Exception.class, () -> client.index(indexRequest()));
+            assertThat(String.valueOf(exception.getMessage()), not(containsString("407")));
+        }
+
         assertThat(PROXY_AUTHORIZATIONS.isEmpty(), is(true));
     }
 }
