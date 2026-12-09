@@ -12,6 +12,7 @@ import org.apache.hc.client5.http.auth.AuthScope;
 import org.apache.hc.client5.http.auth.UsernamePasswordCredentials;
 import org.apache.hc.client5.http.impl.auth.BasicCredentialsProvider;
 import org.apache.hc.client5.http.ssl.DefaultClientTlsStrategy;
+import org.apache.hc.client5.http.ssl.HostnameVerificationPolicy;
 import org.apache.hc.client5.http.ssl.NoopHostnameVerifier;
 import org.apache.hc.client5.http.ssl.TrustAllStrategy;
 import org.apache.hc.core5.http.Header;
@@ -188,8 +189,11 @@ public class ElasticsearchConnection {
                     .loadTrustMaterial(null, TrustAllStrategy.INSTANCE)
                     .build();
 
+                // policy must be explicit: httpclient5 5.6+ resolves a null policy with a verifier to BOTH, which re-enables the JDK hostname check
                 builder.setConnectionManagerCallback(
-                    connectionManagerBuilder -> connectionManagerBuilder.setTlsStrategy(new DefaultClientTlsStrategy(sslContext, NoopHostnameVerifier.INSTANCE))
+                    connectionManagerBuilder -> connectionManagerBuilder.setTlsStrategy(
+                        new DefaultClientTlsStrategy(sslContext, HostnameVerificationPolicy.CLIENT, NoopHostnameVerifier.INSTANCE)
+                    )
                 );
             } catch (KeyManagementException | NoSuchAlgorithmException | KeyStoreException e) {
                 throw new IllegalArgumentException(e);
