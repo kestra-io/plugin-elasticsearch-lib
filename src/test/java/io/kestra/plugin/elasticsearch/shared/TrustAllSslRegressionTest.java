@@ -1,5 +1,6 @@
 package io.kestra.plugin.elasticsearch.shared;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.math.BigInteger;
 import java.net.InetAddress;
@@ -8,10 +9,11 @@ import java.nio.charset.StandardCharsets;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.KeyStore;
+import java.security.SecureRandom;
 import java.security.Signature;
+import java.security.cert.Certificate;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
-import java.io.ByteArrayInputStream;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
@@ -19,6 +21,7 @@ import java.util.List;
 
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLException;
 
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -28,21 +31,16 @@ import com.sun.net.httpserver.HttpsConfigurator;
 import com.sun.net.httpserver.HttpsServer;
 
 import io.kestra.core.junit.annotations.KestraTest;
+import io.kestra.core.models.property.Property;
 import io.kestra.core.runners.RunContextFactory;
 
-import co.elastic.clients.elasticsearch.ElasticsearchClient;
 import jakarta.inject.Inject;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.is;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
-/**
- * Regression coverage for `trustAllSsl: true` still verifying the hostname against the certificate on httpclient5 5.6+
- * (a null hostname-verification policy with a verifier resolves to BOTH there). The server certificate is self-signed
- * and only valid for DNS:localhost, so reaching it through the 127.0.0.1 IP literal must only work when trustAllSsl is on.
- * The test classpath is pinned to httpclient5 5.6.x in build.gradle so this is actually exercised.
- */
+// Server cert is valid only for DNS:localhost; the build pins httpclient5 5.6.x on the test classpath.
 @KestraTest
 class TrustAllSslRegressionTest {
     private static HttpsServer server;
@@ -60,7 +58,7 @@ class TrustAllSslRegressionTest {
 
         var keyStore = KeyStore.getInstance("PKCS12");
         keyStore.load(null, null);
-        keyStore.setKeyEntry("server", keyPair.getPrivate(), new char[0], new java.security.cert.Certificate[]{certificate});
+        keyStore.setKeyEntry("server", keyPair.getPrivate(), new char[0], new Certificate[]{certificate});
         var keyManagerFactory = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
         keyManagerFactory.init(keyStore, new char[0]);
         var sslContext = SSLContext.getInstance("TLS");
@@ -100,7 +98,7 @@ class TrustAllSslRegressionTest {
         var exception = assertThrows(Exception.class, () -> ping("https://127.0.0.1:" + port, false));
 
         Throwable cause = exception;
-        while (cause != null && !(cause instanceof javax.net.ssl.SSLException)) {
+        while (cause != null && !(cause instanceof SSLException)) {
             cause = cause.getCause();
         }
         assertThat("expected a TLS handshake failure but got " + exception, cause != null, is(true));
@@ -110,10 +108,10 @@ class TrustAllSslRegressionTest {
         var runContext = runContextFactory.of();
         var connection = ElasticsearchConnection.builder()
             .hosts(List.of(host))
-            .trustAllSsl(trustAllSsl ? io.kestra.core.models.property.Property.ofValue(true) : null)
+            .trustAllSsl(trustAllSsl ? Property.ofValue(true) : null)
             .build();
 
-        try (ElasticsearchClient client = connection.highLevelClient(runContext)) {
+        try (var client = connection.highLevelClient(runContext)) {
             return client.ping().value();
         }
     }
@@ -134,7 +132,7 @@ class TrustAllSslRegressionTest {
             der(0x04, der(0x30, der(0x82, dnsName.getBytes(StandardCharsets.US_ASCII))))));
         var tbs = der(0x30,
             der(0xA0, der(0x02, new byte[]{0x02})),
-            der(0x02, BigInteger.valueOf(System.nanoTime()).toByteArray()),
+            der(0x02, new BigInteger(63, new SecureRandom()).add(BigInteger.ONE).toByteArray()),
             sha256WithRsa,
             name,
             validity,
