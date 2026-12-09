@@ -81,6 +81,19 @@ configurations.configureEach {
 }
 
 
+// Test-only pin: the Kestra platform BOM resolves httpclient5 5.5.1, but Kestra 1.3.50 / 2.1.0 ship 5.6+ where
+// `trustAllSsl` hostname verification regressed. Run the tests against 5.6.x so CI can see that class of bug.
+// Main/runtime classpaths are deliberately untouched. Remove once the platform BOM ships httpclient5 5.6+.
+configurations.matching { it.name.startsWith('test') }.configureEach {
+    resolutionStrategy.eachDependency { details ->
+        if (details.requested.group == 'org.apache.httpcomponents.client5' && details.requested.name == 'httpclient5') {
+            details.useVersion '5.6.4'
+            details.because 'Test against httpclient5 5.6.x (hostname verification policy default changed)'
+        }
+    }
+}
+
+
 /**********************************************************************************************************************\
  * Test
  **********************************************************************************************************************/
