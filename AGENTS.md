@@ -3,7 +3,7 @@
 ## What
 
 - Shared kernel library published as `io.kestra.plugin:plugin-elasticsearch-lib`, consumed by `plugin-elasticsearch` (OSS) and `plugin-ee-elasticsearch` (EE).
-- Provides classes under `io.kestra.plugin.elasticsearch.shared`: `ElasticsearchConnection` (hosts, basic auth, headers, TLS, `targetServerVersion` / compatibility headers) and `BulkService` (buffered bulk indexing with `requests.count` / `records` / `requests.duration` metrics).
+- Provides classes under `io.kestra.plugin.elasticsearch.shared`: `ElasticsearchConnection` (hosts, basic auth, optional HTTP `proxy` with Basic auth, headers, TLS, `targetServerVersion` / compatibility headers) and `BulkService` (buffered bulk indexing with `requests.count` / `records` / `requests.duration` metrics).
 
 ## Why
 
